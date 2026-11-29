@@ -1,0 +1,10 @@
+ipykernel
+geopandas
+shapely
+pyproj
+scikit-learn
+scipy
+pyarrow
+earthengine-api
+geemap
+python-dotenv
