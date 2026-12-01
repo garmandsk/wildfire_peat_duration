@@ -7,3 +7,9 @@ env/.env
 .ipynb_checkpoints/
 
 .vscode/
+
+artifacts/base_grid_env/
+artifacts/seg_masks/
+artifacts/st_input_tensor/
+artifacts/swir_nir_red_composites/
+*.zip

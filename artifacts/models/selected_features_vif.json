@@ -1,21 +1,27 @@
 {
+  "schema_version": "v2_cloud_hydro_6class",
+  "n_classes": 6,
+  "st_in_channels": 111,
   "selected_features": [
+    "env_hotspot_count_mean",
     "env_hotspot_count_max",
     "env_idwfi_mean",
-    "peat_depth_mean_cm",
-    "peatland_overlap_ratio",
-    "env_hotspot_count_trend",
-    "st_lat_7",
-    "env_smap_sm_rootzone_trend"
+    "env_mean_bt_max",
+    "is_peatland",
+    "cum_burned_growth",
+    "env_max_frp_trend",
+    "env_peat_frac_mean",
+    "cum_burned_final_ratio",
+    "st_pred_burned_max"
   ],
-  "max_vif": 5.644978634751953,
-  "best_a_under": 3.987598573606012,
+  "max_vif": 8.265384244028379,
+  "best_a_under": 4.483865682194977,
   "best_params": {
-    "n_estimators": 216,
+    "n_estimators": 190,
     "max_depth": 5,
-    "learning_rate": 0.024476702569684063,
-    "subsample": 0.741480068823626,
-    "colsample_bytree": 0.9424385645839005,
-    "reg_lambda": 0.5762613447058997
+    "learning_rate": 0.02332924818569764,
+    "subsample": 0.9140864758466901,
+    "colsample_bytree": 0.9984609984045911,
+    "reg_lambda": 2.8488022110737745
   }
 }
