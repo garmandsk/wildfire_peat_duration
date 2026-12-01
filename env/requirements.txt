@@ -8,3 +8,8 @@ pyarrow
 earthengine-api
 geemap
 python-dotenv
+seaborn
+torch
+statsmodels
+xgboost
+optuna

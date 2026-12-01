@@ -1,0 +1,23 @@
+{
+  "n_test": 47,
+  "mae_days": 4.960997206587487,
+  "rmse_days": 9.824716862979335,
+  "mase": 4.528363246608129,
+  "underestimation_pct": 53.191489361702125,
+  "ecosystem_breakdown": [
+    {
+      "Ekosistem": "Gambut (Peatland)",
+      "N": 13,
+      "MAE (hari)": 12.258,
+      "RMSE (hari)": 15.901,
+      "Underest (%)": 61.54
+    },
+    {
+      "Ekosistem": "Mineral",
+      "N": 34,
+      "MAE (hari)": 2.171,
+      "RMSE (hari)": 6.063,
+      "Underest (%)": 50.0
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "selected_features": [
+    "env_hotspot_count_max",
+    "env_idwfi_mean",
+    "peat_depth_mean_cm",
+    "peatland_overlap_ratio",
+    "env_hotspot_count_trend",
+    "st_lat_7",
+    "env_smap_sm_rootzone_trend"
+  ],
+  "max_vif": 5.644978634751953,
+  "best_a_under": 3.987598573606012,
+  "best_params": {
+    "n_estimators": 216,
+    "max_depth": 5,
+    "learning_rate": 0.024476702569684063,
+    "subsample": 0.741480068823626,
+    "colsample_bytree": 0.9424385645839005,
+    "reg_lambda": 0.5762613447058997
+  }
+}
