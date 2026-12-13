@@ -1,0 +1,9 @@
+Cakupan Evaluasi,N,MAE (hari),RMSE (hari),MASE,Underest. (%),Acc ±20% [min 0.25h] (%)
+Keseluruhan Hold-Out Test,130,1.1022,3.5921,1.3769,25.38,61.54
+Lahan Gambut (Peatland),57,1.4615,3.6738,1.8258,29.82,43.86
+Lahan Mineral,73,0.8216,3.527,1.0263,21.92,75.34
+Kedalaman: dalam_100_200cm,19,0.8358,1.4229,1.0441,21.05,52.63
+Kedalaman: dangkal_<50cm,1,0.6239,0.6239,0.7794,0.0,0.0
+Kedalaman: mineral,78,0.8337,3.4289,1.0414,23.08,71.79
+Kedalaman: sangat_dalam_>200cm,22,2.6129,5.7107,3.2641,31.82,40.91
+Kedalaman: sedang_50_100cm,10,0.4267,0.6368,0.533,40.0,50.0

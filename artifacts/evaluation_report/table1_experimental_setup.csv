@@ -1,0 +1,9 @@
+Komponen / Tahap,Parameter,Konfigurasi Eksperimen
+Pembagian Data,Total & Rasio Split,646 event Karhutla (irisan SWIR ∩ ENV): 516 latih : 130 uji (Chronological Split 80:20)
+Tahap 1: Segmentasi,Backbone & Kelas,"SegEarth-OV3 (Dual-Head Fusion & Presence-Guided Filtering), 6 kelas semantik (v2_cloud_hydro_6class)"
+Tahap 1: Segmentasi,Domain & Geometri,"Grid 10×10 sel (30×30 km @ 3 km), L_in=6; fitur geometri & Cumulative State"
+Tahap 2: ST-Transformer,Representasi Laten,"Spatio-Temporal Transformer (N_s=100, N_v=33, L_in=6) → fusi 111 fitur kandidat"
+Tahap 3: Seleksi Fitur,Pra-filter & GA + VIF,"Spearman Top-25 → Sequential GA (pop=28, gen=20, VIF ≤ 10) → 9 fitur terpilih (Max VIF = 9.23 ≤ 10.0): env_mean_bt_mean, env_mean_bt_max, env_idwfi_max, cum_burned_growth, env_mean_bt_trend, peatland_ratio, env_peat_frac_mean, peatland_overlap_ratio, st_pred_burned_mean"
+Tahap 3: Sample Weight,Inverse-Density KDE,"Gaussian KDE (bandwidth=0.35) pada y_log = ln(1 + durasi), bobot clipped [1.0, 10.0]"
+Tahap 3: Prediktor Akhir,Asymmetric XGBoost,"XGBoost Regressor dengan Asymmetric Custom Objective (a_under ∈ [3, 5]) pada y_log"
+Tahap 3: Tuning Optuna,Hiperparameter Optimal,"a_under=4.03, n_estimators=152, max_depth=6, lr=0.0251, subsample=0.76, colsample=1.00, reg_lambda=1.08"

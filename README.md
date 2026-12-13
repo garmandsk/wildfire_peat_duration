@@ -2,6 +2,8 @@
 
 End-to-end multimodal Earth observation and hybrid machine learning pipeline for predicting **continuous wildfire containment duration (in days)** across mineral soils and tropical peatland ecosystems in Central Kalimantan, Indonesia (2018–2024).
 
+See [DATASET.md](./DATASET.md) for dataset sources, counts, distributions, folder structure, and annotation details.
+
 ## Architecture Overview
 
 To capture surface fire dynamics, persistent subsurface peat smoldering, natural/canal firebreaks, and heavy-tailed duration distributions without underestimation bias, the pipeline integrates four modular stages:

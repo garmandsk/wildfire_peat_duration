@@ -3,25 +3,24 @@
   "n_classes": 6,
   "st_in_channels": 111,
   "selected_features": [
-    "env_hotspot_count_mean",
-    "env_hotspot_count_max",
-    "env_idwfi_mean",
+    "env_mean_bt_mean",
     "env_mean_bt_max",
-    "is_peatland",
+    "env_idwfi_max",
     "cum_burned_growth",
-    "env_max_frp_trend",
+    "env_mean_bt_trend",
+    "peatland_ratio",
     "env_peat_frac_mean",
-    "cum_burned_final_ratio",
-    "st_pred_burned_max"
+    "peatland_overlap_ratio",
+    "st_pred_burned_mean"
   ],
-  "max_vif": 8.265384244028379,
-  "best_a_under": 4.483865682194977,
+  "max_vif": 9.232074499546348,
+  "best_a_under": 4.034156632046869,
   "best_params": {
-    "n_estimators": 190,
-    "max_depth": 5,
-    "learning_rate": 0.02332924818569764,
-    "subsample": 0.9140864758466901,
-    "colsample_bytree": 0.9984609984045911,
-    "reg_lambda": 2.8488022110737745
+    "n_estimators": 152,
+    "max_depth": 6,
+    "learning_rate": 0.025140349345615536,
+    "subsample": 0.7631728292465068,
+    "colsample_bytree": 0.9952843905220253,
+    "reg_lambda": 1.0762527188610824
   }
 }

@@ -1,23 +1,23 @@
 {
-  "n_test": 90,
-  "mae_days": 2.622991304607391,
-  "rmse_days": 6.600420502048949,
-  "mase": 2.9424182765801072,
-  "underestimation_pct": 35.55555555555556,
+  "n_test": 130,
+  "mae_days": 1.1021728515625,
+  "rmse_days": 3.592116407542962,
+  "mase": 1.3588683135770072,
+  "underestimation_pct": 25.384615384615383,
   "ecosystem_breakdown": [
     {
       "Ekosistem": "Gambut (Peatland)",
-      "N": 24,
-      "MAE (hari)": 6.704,
-      "RMSE (hari)": 10.614,
-      "Underest (%)": 45.83
+      "N": 57,
+      "MAE (hari)": 1.462,
+      "RMSE (hari)": 3.674,
+      "Underest (%)": 29.82
     },
     {
       "Ekosistem": "Mineral",
-      "N": 66,
-      "MAE (hari)": 1.139,
-      "RMSE (hari)": 4.295,
-      "Underest (%)": 31.82
+      "N": 73,
+      "MAE (hari)": 0.822,
+      "RMSE (hari)": 3.527,
+      "Underest (%)": 21.92
     }
   ]
 }

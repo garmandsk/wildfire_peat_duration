@@ -1,0 +1,4 @@
+,Prediksi: Singkat (<= 3 hari),Prediksi: Sedang (>3–14 hari),Prediksi: Lama (> 14 hari),Total Aktual (Support),Recall (%),Precision (%),F1-Score (%)
+Aktual: Singkat (<= 3 hari),105,5,0,110,95.45,87.5,91.3
+Aktual: Sedang (>3–14 hari),14,3,0,17,17.65,30.0,22.22
+Aktual: Lama (> 14 hari),1,2,0,3,0.0,0.0,0.0
