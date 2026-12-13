@@ -1,7 +1,7 @@
 """
 Prototipe Aplikasi Demo Lokal: Sistem Peringatan Dini & Prediksi Durasi Karhutla Gambut
 Arsitektur Hibrida: SegEarth-OV3 (SAM 3), ST-Transformer, & Weighted Asymmetric XGBoost
-Wilayah Studi: Kalimantan Tengah (2018-2024)
+Wilayah Studi: Kalimantan Tengah — data historis + NASA FIRMS NRT
 
 Cara menjalankan di lokal:
     streamlit run app.py
@@ -18,6 +18,20 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+
+from inference_e2e import (
+    CLUSTER_RADIUS_KM,
+    CLUSTER_TIME_TOLERANCE_DAYS,
+    EarthEngineSetupError,
+    FirmsInputError,
+    InferenceArtifactError,
+    PROGRESS_STAGES,
+    VIIRS_CONFIDENCE_LEVELS,
+    infer_event,
+    initialize_earth_engine,
+    load_and_cluster_firms,
+    load_local_inference_models,
+)
 
 try:
     import joblib
@@ -56,6 +70,15 @@ CLASS_COLORS = [
     "#2166ac",  # 4: Biru (Kanal / Sungai Darat)
     "#bdbdbd",  # 5: Abu-abu (Awan / No-Data / Laut)
 ]
+DURATION_BIN_EDGES = [-np.inf, 1.5, 3.0, 7.0, 30.0, np.inf]
+DURATION_BIN_LABELS = [
+    "< 1,5 hari",
+    "1,5 – < 3 hari",
+    "3 – < 7 hari",
+    "7 – < 30 hari",
+    "≥ 30 hari",
+]
+DURATION_BIN_MISSING = "Durasi tidak tersedia"
 
 
 # ==============================================================================
@@ -114,6 +137,18 @@ def classify_operational_risk(pred_days: float, is_peatland: int):
             "#2e7d32",
             "Respons cepat regu patroli terdekat dan pendinginan titik panas permukaan.",
         )
+
+
+def duration_bins(duration_days: pd.Series) -> pd.Series:
+    """Assign actual event durations to bins aligned with operational thresholds."""
+    values = pd.to_numeric(duration_days, errors="coerce")
+    bins = pd.cut(
+        values,
+        bins=DURATION_BIN_EDGES,
+        labels=DURATION_BIN_LABELS,
+        right=False,
+    )
+    return bins.astype("string").fillna(DURATION_BIN_MISSING)
 
 
 def create_builtin_demo_dataset() -> pd.DataFrame:
@@ -476,7 +511,9 @@ def predict_duration_from_row(row: pd.Series, assets: dict) -> tuple[float, floa
 
     # Calibrated Physics-Informed Surrogate Model (Asymmetric-weighted calibration)
     default_depth = 2.0 if int(row.get("is_peatland", 0) or 0) == 1 else 0.0
-    peat_depth = to_peat_depth_num(row.get("peat_depth_class", default_depth), default=default_depth)
+    peat_depth = to_peat_depth_num(
+        row.get("peat_depth_class", default_depth), default=default_depth
+    )
     peat_ratio = float(
         row.get("peatland_ratio", 0.85 if row.get("is_peatland", 0) == 1 else 0.05)
     )
@@ -623,12 +660,18 @@ def render_spatial_panels(event_id: str, row: pd.Series, artifacts_dir: Path):
         for cls_idx, rgb in enumerate(palette):
             m = seg_mask == cls_idx
             for ch in range(3):
-                swir_rgb[..., ch][m] = np.clip(rgb[ch] * 0.85 + rng.normal(0, 0.04, m.sum()), 0, 1)
+                swir_rgb[..., ch][m] = np.clip(
+                    rgb[ch] * 0.85 + rng.normal(0, 0.04, m.sum()), 0, 1
+                )
 
     fig, axes = plt.subplots(1, 2, figsize=(10.5, 4.4), dpi=120)
     axes[0].imshow(swir_rgb)
     title_suffix = " [Simulasi]" if not has_real_swir else ""
-    axes[0].set_title(f"Komposit SWIR–NIR–Red (30×30 km){title_suffix}\n{event_id}", fontsize=10, fontweight="bold")
+    axes[0].set_title(
+        f"Komposit SWIR–NIR–Red (30×30 km){title_suffix}\n{event_id}",
+        fontsize=10,
+        fontweight="bold",
+    )
     axes[0].set_xlabel("Grid X (3 km/sel)")
     axes[0].set_ylabel("Grid Y (3 km/sel)")
 
@@ -637,11 +680,17 @@ def render_spatial_panels(event_id: str, row: pd.Series, artifacts_dir: Path):
     norm = mcolors.BoundaryNorm(bounds, cmap.N)
     im = axes[1].imshow(seg_mask, cmap=cmap, norm=norm)
     seg_suffix = " [Simulasi]" if not has_real_seg else ""
-    axes[1].set_title(f"Segmentasi 6 Kelas SegEarth-OV3{seg_suffix}\n(Cloud- & Hydro-Aware)", fontsize=10, fontweight="bold")
+    axes[1].set_title(
+        f"Segmentasi 6 Kelas SegEarth-OV3{seg_suffix}\n(Cloud- & Hydro-Aware)",
+        fontsize=10,
+        fontweight="bold",
+    )
     axes[1].set_xlabel("Grid X (3 km/sel)")
     axes[1].set_yticks([])
 
-    cbar = fig.colorbar(im, ax=axes[1], ticks=[0, 1, 2, 3, 4, 5], fraction=0.046, pad=0.04)
+    cbar = fig.colorbar(
+        im, ax=axes[1], ticks=[0, 1, 2, 3, 4, 5], fraction=0.046, pad=0.04
+    )
     cbar.ax.set_yticklabels(CLASS_NAMES, fontsize=8)
     plt.tight_layout()
 
@@ -651,6 +700,83 @@ def render_spatial_panels(event_id: str, row: pd.Series, artifacts_dir: Path):
         "has_real_seg": has_real_seg,
     }
     return fig, spatial_meta
+
+
+def render_e2e_diagnostic_panels(event_id: str, artifacts_dir: Path):
+    """Render actual satellite, segmentation, and ST outputs saved for an E2E event."""
+    swir_path = artifacts_dir / "swir_nir_red_composites" / f"{event_id}.npz"
+    seg_path = artifacts_dir / "seg_masks" / f"{event_id}.npz"
+    st_path = artifacts_dir / "st_diagnostics" / f"{event_id}.npz"
+    missing = [path for path in (swir_path, seg_path, st_path) if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(
+            "Artefak visualisasi belum lengkap: "
+            + ", ".join(path.name for path in missing)
+        )
+
+    with np.load(swir_path) as data:
+        composites = np.asarray(data["composites"])
+    with np.load(seg_path) as data:
+        seg_mask = np.asarray(data["mask"])
+    with np.load(st_path) as data:
+        attention_map = np.asarray(data["attention_map"])
+        pred_burned_map = np.asarray(data["pred_burned_map"])
+
+    if composites.ndim == 4 and composites.shape[0] >= 2:
+        satellite = composites[-1]
+    elif composites.ndim == 3:
+        satellite = composites
+    else:
+        raise ValueError(f"Dimensi komposit satelit tidak didukung: {composites.shape}")
+    if satellite.ndim != 3 or satellite.shape[-1] < 3:
+        raise ValueError(f"Dimensi citra satelit tidak didukung: {satellite.shape}")
+    if seg_mask.ndim != 2:
+        raise ValueError(f"Dimensi mask segmentasi tidak didukung: {seg_mask.shape}")
+    expected_shape = (10, 10)
+    if attention_map.shape != expected_shape or pred_burned_map.shape != expected_shape:
+        raise ValueError("Peta keluaran ST-Transformer harus berukuran 10×10.")
+
+    satellite = np.nan_to_num(satellite[..., :3], nan=0.0, posinf=1.0, neginf=0.0)
+    satellite = np.clip(
+        satellite if satellite.max() <= 1.0 else satellite / 255.0,
+        0.0,
+        1.0,
+    )
+    seg_mask = np.clip(np.nan_to_num(seg_mask, nan=5.0).astype(int), 0, N_CLASSES - 1)
+    attention_map = np.nan_to_num(attention_map, nan=0.0, posinf=0.0, neginf=0.0)
+    pred_burned_map = np.nan_to_num(
+        pred_burned_map, nan=0.0, posinf=0.0, neginf=0.0
+    )
+
+    fig, axes = plt.subplots(1, 4, figsize=(18, 4.8), dpi=120)
+    axes[0].imshow(satellite)
+    axes[0].set_title("Komposit Satelit SWIR–NIR–Red", fontweight="bold")
+    segmentation = axes[1].imshow(
+        seg_mask,
+        cmap=mcolors.ListedColormap(CLASS_COLORS),
+        norm=mcolors.BoundaryNorm(
+            np.arange(-0.5, N_CLASSES + 0.5), N_CLASSES
+        ),
+    )
+    axes[1].set_title("Segmentasi SegEarth-OV3", fontweight="bold")
+    seg_colorbar = fig.colorbar(
+        segmentation, ax=axes[1], ticks=range(N_CLASSES), fraction=0.046, pad=0.04
+    )
+    seg_colorbar.ax.set_yticklabels(CLASS_NAMES, fontsize=7)
+    attention = axes[2].imshow(attention_map, cmap="magma", interpolation="nearest")
+    axes[2].set_title("ST-Transformer: atensi spasial", fontweight="bold")
+    fig.colorbar(attention, ax=axes[2], fraction=0.046, pad=0.04, label="Atensi")
+    burned = axes[3].imshow(
+        pred_burned_map, cmap="YlOrRd", vmin=0.0, interpolation="nearest"
+    )
+    axes[3].set_title("ST-Transformer: prediksi terbakar", fontweight="bold")
+    fig.colorbar(burned, ax=axes[3], fraction=0.046, pad=0.04, label="Skor")
+    for axis in axes:
+        axis.set_xticks([])
+        axis.set_yticks([])
+    fig.suptitle(f"Penjelasan inferensi — {event_id}", fontweight="bold")
+    fig.tight_layout()
+    return fig
 
 
 def render_72h_sensor_series(row: pd.Series):
@@ -724,6 +850,7 @@ PEAT_DEPTH_MAP = {
     "sangat_dalam": 4,
 }
 
+
 def to_peat_depth_num(val, default: float = 0.0) -> float:
     if val is None or (isinstance(val, float) and np.isnan(val)):
         return float(default)
@@ -755,16 +882,190 @@ def parse_peat_depth_class(val, default: int = 0) -> int:
     except ValueError:
         return default
 
+
+def render_tab1_event_details(
+    selected_id: str,
+    filtered_df: pd.DataFrame,
+    assets: dict,
+    artifacts_dir: Path,
+) -> None:
+    row = filtered_df[filtered_df["event_id"].astype(str) == selected_id].iloc[0]
+    pred_days, y_log_pred, engine_label = predict_duration_from_row(row, assets)
+
+    official_pred = None
+    if assets["preds_df"] is not None and "event_id" in assets["preds_df"].columns:
+        match = assets["preds_df"][
+            assets["preds_df"]["event_id"].astype(str) == selected_id
+        ]
+        if len(match) > 0:
+            for col_cand in [
+                "pred_duration_days",
+                "y_pred_days",
+                "pred_days",
+                "prediction",
+            ]:
+                if col_cand in match.columns:
+                    official_pred = float(match.iloc[0][col_cand])
+                    break
+
+    actual_days = (
+        float(row["duration_days"])
+        if "duration_days" in row.index and pd.notna(row["duration_days"])
+        else None
+    )
+    is_peat = int(row.get("is_peatland", 0))
+    risk_title, risk_color, risk_action = classify_operational_risk(
+        pred_days, is_peat
+    )
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric(
+        "Prediksi Durasi Model",
+        f"{pred_days:.2f} hari",
+        delta=f"y_log = {y_log_pred:.3f}",
+    )
+    if official_pred is not None:
+        m2.metric("Prediksi Artefak Uji Resmi", f"{official_pred:.2f} hari")
+    elif actual_days is not None:
+        err = pred_days - actual_days
+        m2.metric(
+            "Durasi Aktual (Ground Truth)",
+            f"{actual_days:.2f} hari",
+            delta=f"Selisih: {err:+.2f} hari",
+            delta_color="inverse",
+        )
+    else:
+        m2.metric("Durasi Aktual", "N/A")
+
+    duration_bin = row.get("duration_bin", DURATION_BIN_MISSING)
+    st.caption(f"Bin durasi aktual event: **{duration_bin}**")
+
+    depth_val = row.get("peat_depth_class", 0)
+    depth_num = parse_peat_depth_class(depth_val, default=0)
+    depth_label = (
+        str(depth_val)
+        if isinstance(depth_val, str) and depth_val.strip()
+        else str(depth_num)
+    )
+    m3.metric(
+        "Ekosistem & Kedalaman Gambut",
+        "Lahan Gambut" if is_peat == 1 else "Tanah Mineral",
+        delta=f"Kelas KHG: {depth_label} ({float(row.get('peatland_ratio', 0)) * 100:.0f}%)",
+    )
+    m4.metric(
+        "Titik Panas & FRP Puncak",
+        f"{int(row.get('hotspot_count', 0))} titik",
+        delta=f"Max FRP: {float(row.get('max_frp', 0)):.1f} MW",
+    )
+
+    st.markdown(
+        f"""
+        <div style="padding: 14px 18px; border-radius: 8px; border-left: 6px solid {risk_color}; background-color: rgba(128,128,128,0.08); margin: 10px 0 18px 0;">
+            <strong style="color:{risk_color}; font-size:1.05rem;">Status Peringatan Dini: {risk_title}</strong><br/>
+            <span style="font-size:0.95rem;"><strong>Rekomendasi Operasi Mitigasi:</strong> {risk_action}</span><br/>
+            <span style="font-size:0.82rem; opacity:0.8;">Engine Inferensi: {engine_label} | Koordinat: ({float(row.get("centroid_lat", -2.2)):.3f}°, {float(row.get("centroid_lon", 113.9)):.3f}°)</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    vis_col1, vis_col2 = st.columns([1.15, 1.0])
+    with vis_col1:
+        fig_spatial, spatial_meta = render_spatial_panels(
+            selected_id, row, artifacts_dir
+        )
+        st.pyplot(fig_spatial)
+        plt.close(fig_spatial)
+        if spatial_meta["is_synthetic"]:
+            st.caption(
+                "⚠️ Citra komposit / mask segmentasi `.npz` untuk kejadian ini belum tersedia di `artifacts/`, "
+                "sehingga panel menampilkan simulasi grid prosedural berdasarkan atribut kejadian."
+            )
+        else:
+            st.caption(
+                "✅ Menampilkan data komposit & segmentasi `.npz` tersimpan pada direktori artefak."
+            )
+    with vis_col2:
+        fig_ts = render_72h_sensor_series(row)
+        st.plotly_chart(fig_ts, use_container_width=True)
+
+    if {"centroid_lat", "centroid_lon"}.issubset(filtered_df.columns):
+        st.subheader("Peta Klaster Kejadian Kebakaran Kalimantan Tengah")
+        map_df = filtered_df.copy()
+        map_df["Ekosistem"] = np.where(
+            map_df.get("is_peatland", 0) == 1, "Lahan Gambut", "Tanah Mineral"
+        )
+        map_df["Durasi (Hari)"] = pd.to_numeric(
+            map_df.get("duration_days", pd.Series(1.0, index=map_df.index)),
+            errors="coerce",
+        ).fillna(1.0)
+        map_df["Bin Durasi"] = map_df.get(
+            "duration_bin", DURATION_BIN_MISSING
+        )
+        map_kwargs = dict(
+            data_frame=map_df.head(300),
+            lat="centroid_lat",
+            lon="centroid_lon",
+            color="Ekosistem",
+            size="Durasi (Hari)",
+            hover_name="event_id",
+            hover_data={
+                "Durasi (Hari)": ":.2f",
+                "Bin Durasi": True,
+                "year": True,
+            },
+            color_discrete_map={
+                "Lahan Gambut": "#d95f02",
+                "Tanah Mineral": "#1b9e77",
+            },
+            zoom=6.2,
+            center={"lat": -2.1, "lon": 113.8},
+            height=380,
+        )
+        if hasattr(px, "scatter_map"):
+            fig_map = px.scatter_map(**map_kwargs)
+            fig_map.update_layout(
+                map_style="open-street-map", margin=dict(l=0, r=0, t=10, b=0)
+            )
+        else:
+            fig_map = px.scatter_mapbox(**map_kwargs)
+            fig_map.update_layout(
+                mapbox_style="open-street-map", margin=dict(l=0, r=0, t=10, b=0)
+            )
+        st.plotly_chart(fig_map, use_container_width=True)
+
+
 @st.cache_data(show_spinner=False)
 def get_available_spatial_ids(artifacts_dir_str: str) -> set[str]:
-  art_dir = Path(artifacts_dir_str)
-  swir_dir = art_dir / "swir_nir_red_composites"
-  seg_dir = art_dir / "seg_masks"
-  if not swir_dir.exists() or not seg_dir.exists():
-    return set()
-  swir_ids = {p.stem for p in swir_dir.glob("*.npz")}
-  seg_ids = {p.stem for p in seg_dir.glob("*.npz")}
-  return swir_ids & seg_ids
+    art_dir = Path(artifacts_dir_str)
+    swir_dir = art_dir / "swir_nir_red_composites"
+    seg_dir = art_dir / "seg_masks"
+    if not swir_dir.exists() or not seg_dir.exists():
+        return set()
+    swir_ids = {p.stem for p in swir_dir.glob("*.npz")}
+    seg_ids = {p.stem for p in seg_dir.glob("*.npz")}
+    return swir_ids & seg_ids
+
+
+@st.cache_data(show_spinner=False)
+def prepare_firms_upload(
+    file_payloads,
+    project_root_str: str,
+    khg_path_str: str,
+    cluster_radius_km: float = CLUSTER_RADIUS_KM,
+    cluster_time_tolerance_days: float = CLUSTER_TIME_TOLERANCE_DAYS,
+    viirs_min_confidence: str = "high",
+    modis_confidence_min: float = 90.0,
+):
+    return load_and_cluster_firms(
+        file_payloads,
+        project_root_str,
+        khg_path=khg_path_str,
+        cluster_radius_km=cluster_radius_km,
+        cluster_time_tolerance_days=cluster_time_tolerance_days,
+        viirs_min_confidence=viirs_min_confidence,
+        modis_confidence_min=modis_confidence_min,
+    )
 
 
 # ==============================================================================
@@ -822,7 +1123,7 @@ def main():
         [
             "📍 1. Uji Kejadian & Skenario Lapangan",
             "🎛️ 2. Simulator Interaktif (What-If)",
-            "📂 3. Prediksi Batch (Unggah Berkas)",
+            "📂 3. Prediksi",
         ]
     )
 
@@ -830,180 +1131,125 @@ def main():
     # TAB 1: EKSPLORER KEJADIAN DATASET & SKENARIO 4 KUADRAN
     # ==========================================================================
     with tab1:
-        col_f1, col_f2, col_f3 = st.columns([1.2, 1.2, 2.0])
+        event_df = df.copy()
+        if "duration_days" in event_df.columns:
+            event_df["duration_bin"] = duration_bins(event_df["duration_days"])
+        else:
+            event_df["duration_bin"] = DURATION_BIN_MISSING
+
+        col_f1, col_f2, col_f3, col_f4 = st.columns([1.2, 1.3, 1.2, 2.0])
         with col_f1:
             eco_filter = st.selectbox(
                 "Filter Ekosistem:",
                 ["Semua Ekosistem", "Lahan Gambut (Peatland)", "Tanah Mineral"],
+                key="tab1_ecosystem_filter",
             )
         with col_f2:
-            if "split" in df.columns:
+            available_bins = [
+                label
+                for label in DURATION_BIN_LABELS + [DURATION_BIN_MISSING]
+                if event_df["duration_bin"].eq(label).any()
+            ]
+            duration_filter = st.selectbox(
+                "Filter Bin Durasi Aktual:",
+                ["Semua Durasi"] + available_bins,
+                help=(
+                    "Bin menggunakan duration_days aktual (ground truth), "
+                    "bukan prediksi model."
+                ),
+                key="tab1_duration_bin_filter",
+            )
+        with col_f3:
+            if "split" in event_df.columns:
                 split_opts = ["Semua Split"] + sorted(
-                    df["split"].dropna().unique().tolist()
+                    event_df["split"].dropna().astype(str).unique().tolist()
                 )
-                split_filter = st.selectbox("Filter Subset Data:", split_opts)
+                split_filter = st.selectbox(
+                    "Filter Subset Data:",
+                    split_opts,
+                    key="tab1_split_filter",
+                )
             else:
                 split_filter = "Semua Split"
-        with col_f3:
-            filtered_df = df.copy()
+        with col_f4:
             available_spatial_ids = get_available_spatial_ids(str(artifacts_dir))
             only_with_media = st.checkbox(
                 "Hanya tampilkan kejadian yang memiliki citra komposit & mask segmentasi (.npz)",
                 value=bool(len(available_spatial_ids) > 0),
+                key="tab1_only_with_media",
             )
 
-            if only_with_media and available_spatial_ids:
+        filtered_df = event_df.copy()
+        if eco_filter != "Semua Ekosistem":
+            if "is_peatland" in filtered_df.columns:
+                peat_values = filtered_df["is_peatland"].astype("string").str.lower()
+                peat_mask = peat_values.isin(
+                    {"1", "true", "yes", "y", "peatland", "lahan gambut"}
+                )
+                if eco_filter == "Lahan Gambut (Peatland)":
+                    filtered_df = filtered_df[peat_mask]
+                else:
+                    filtered_df = filtered_df[~peat_mask]
+            elif "peatland_ratio" in filtered_df.columns:
+                peat_mask = pd.to_numeric(
+                    filtered_df["peatland_ratio"], errors="coerce"
+                ).ge(0.30)
                 filtered_df = filtered_df[
-                    filtered_df["event_id"].astype(str).isin(available_spatial_ids)
+                    peat_mask
+                    if eco_filter == "Lahan Gambut (Peatland)"
+                    else ~peat_mask
                 ]
-            if (
-                eco_filter == "Lahan Gambut (Peatland)"
-                and "is_peatland" in filtered_df.columns
-            ):
-                filtered_df = filtered_df[filtered_df["is_peatland"] == 1]
-            elif eco_filter == "Tanah Mineral" and "is_peatland" in filtered_df.columns:
-                filtered_df = filtered_df[filtered_df["is_peatland"] == 0]
-            if split_filter != "Semua Split" and "split" in filtered_df.columns:
-                filtered_df = filtered_df[filtered_df["split"] == split_filter]
-            if len(filtered_df) == 0:
-                filtered_df = df.copy()
+            elif "peat_depth_class" in filtered_df.columns:
+                peat_mask = filtered_df["peat_depth_class"].apply(
+                    lambda value: parse_peat_depth_class(value, default=0) > 0
+                )
+                filtered_df = filtered_df[
+                    peat_mask
+                    if eco_filter == "Lahan Gambut (Peatland)"
+                    else ~peat_mask
+                ]
 
-            event_ids = filtered_df["event_id"].astype(str).tolist()
-            selected_id = st.selectbox("Pilih ID Kejadian Kebakaran:", event_ids)
-
-        row = filtered_df[filtered_df["event_id"].astype(str) == selected_id].iloc[0]
-        pred_days, y_log_pred, engine_label = predict_duration_from_row(row, assets)
-
-        # Jika ada prediksi resmi di final_test_predictions.parquet, tampilkan juga
-        official_pred = None
-        if assets["preds_df"] is not None and "event_id" in assets["preds_df"].columns:
-            match = assets["preds_df"][
-                assets["preds_df"]["event_id"].astype(str) == selected_id
+        if duration_filter != "Semua Durasi":
+            filtered_df = filtered_df[
+                filtered_df["duration_bin"] == duration_filter
             ]
-            if len(match) > 0:
-                for col_cand in [
-                    "pred_duration_days",
-                    "y_pred_days",
-                    "pred_days",
-                    "prediction",
-                ]:
-                    if col_cand in match.columns:
-                        official_pred = float(match.iloc[0][col_cand])
-                        break
+        if split_filter != "Semua Split" and "split" in filtered_df.columns:
+            filtered_df = filtered_df[
+                filtered_df["split"].astype(str) == split_filter
+            ]
+        if only_with_media:
+            filtered_df = filtered_df[
+                filtered_df["event_id"].astype(str).isin(available_spatial_ids)
+            ]
 
-        actual_days = (
-            float(row["duration_days"])
-            if "duration_days" in row.index and pd.notna(row["duration_days"])
-            else None
+        st.caption(
+            f"Menampilkan **{len(filtered_df):,}** dari **{len(event_df):,}** kejadian "
+            "setelah filter ekosistem, bin durasi, subset, dan ketersediaan media."
         )
-        is_peat = int(row.get("is_peatland", 0))
-        risk_title, risk_color, risk_action = classify_operational_risk(
-            pred_days, is_peat
-        )
-
-        # Kartu Metrik Utama
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric(
-            "Prediksi Durasi Model",
-            f"{pred_days:.2f} hari",
-            delta=f"y_log = {y_log_pred:.3f}",
-        )
-        if official_pred is not None:
-            m2.metric("Prediksi Artefak Uji Resmi", f"{official_pred:.2f} hari")
-        elif actual_days is not None:
-            err = pred_days - actual_days
-            m2.metric(
-                "Durasi Aktual (Ground Truth)",
-                f"{actual_days:.2f} hari",
-                delta=f"Selisih: {err:+.2f} hari",
-                delta_color="inverse",
+        if filtered_df.empty:
+            st.info(
+                "Tidak ada event yang cocok dengan kombinasi filter ini. "
+                "Ubah atau longgarkan filter untuk melihat kejadian."
             )
         else:
-            m2.metric("Durasi Aktual", "N/A")
-
-        depth_val = row.get("peat_depth_class", 0)
-        depth_num = parse_peat_depth_class(depth_val, default=0)
-        depth_label = (
-            str(depth_val)
-            if isinstance(depth_val, str) and depth_val.strip()
-            else str(depth_num)
-        )
-
-        m3.metric(
-            "Ekosistem & Kedalaman Gambut",
-            "Lahan Gambut" if is_peat == 1 else "Tanah Mineral",
-            delta=f"Kelas KHG: {depth_label} ({float(row.get('peatland_ratio', 0)) * 100:.0f}%)",
-        )
-        m4.metric(
-            "Titik Panas & FRP Puncak",
-            f"{int(row.get('hotspot_count', 0))} titik",
-            delta=f"Max FRP: {float(row.get('max_frp', 0)):.1f} MW",
-        )
-
-        st.markdown(
-            f"""
-            <div style="padding: 14px 18px; border-radius: 8px; border-left: 6px solid {risk_color}; background-color: rgba(128,128,128,0.08); margin: 10px 0 18px 0;">
-                <strong style="color:{risk_color}; font-size:1.05rem;">Status Peringatan Dini: {risk_title}</strong><br/>
-                <span style="font-size:0.95rem;"><strong>Rekomendasi Operasi Mitigasi:</strong> {risk_action}</span><br/>
-                <span style="font-size:0.82rem; opacity:0.8;">Engine Inferensi: {engine_label} | Koordinat: ({float(row.get("centroid_lat", -2.2)):.3f}°, {float(row.get("centroid_lon", 113.9)):.3f}°)</span>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-        # Panel Visualisasi Spasial & Deret Waktu
-        vis_col1, vis_col2 = st.columns([1.15, 1.0])
-        with vis_col1:
-            fig_spatial, spatial_meta = render_spatial_panels(selected_id, row, artifacts_dir)
-            st.pyplot(fig_spatial)
-            plt.close(fig_spatial)
-            if spatial_meta["is_synthetic"]:
-                st.caption(
-                    "⚠️ Citra komposit / mask segmentasi `.npz` untuk kejadian ini belum tersedia di `artifacts/`, "
-                    "sehingga panel menampilkan simulasi grid prosedural berdasarkan atribut kejadian."
-                )
-            else:
-                st.caption("✅ Menampilkan data komposit & segmentasi `.npz` tersimpan pada direktori artefak.")
-        with vis_col2:
-            fig_ts = render_72h_sensor_series(row)
-            st.plotly_chart(fig_ts, use_container_width=True)
-
-        # Peta Sebaran Kejadian Kalimantan Tengah
-        if {"centroid_lat", "centroid_lon"}.issubset(filtered_df.columns):
-            st.subheader("Peta Klaster Kejadian Kebakaran Kalimantan Tengah")
-            map_df = filtered_df.copy()
-            map_df["Ekosistem"] = np.where(
-                map_df.get("is_peatland", 0) == 1, "Lahan Gambut", "Tanah Mineral"
+            duration_lookup = filtered_df.set_index("event_id")[
+                "duration_bin"
+            ].to_dict()
+            event_ids = filtered_df["event_id"].astype(str).tolist()
+            selected_id = st.selectbox(
+                "Pilih ID Kejadian Kebakaran:",
+                event_ids,
+                format_func=lambda event_id: (
+                    f"{event_id} · {duration_lookup.get(event_id, DURATION_BIN_MISSING)}"
+                ),
+                key="tab1_event_id",
             )
-            map_df["Durasi (Hari)"] = map_df.get("duration_days", 1.0).fillna(1.0)
-            map_kwargs = dict(
-                data_frame=map_df.head(300),
-                lat="centroid_lat",
-                lon="centroid_lon",
-                color="Ekosistem",
-                size="Durasi (Hari)",
-                hover_name="event_id",
-                hover_data={"Durasi (Hari)": ":.2f", "year": True},
-                color_discrete_map={
-                    "Lahan Gambut": "#d95f02",
-                    "Tanah Mineral": "#1b9e77",
-                },
-                zoom=6.2,
-                center={"lat": -2.1, "lon": 113.8},
-                height=380,
+            render_tab1_event_details(
+                selected_id,
+                filtered_df,
+                assets,
+                artifacts_dir,
             )
-            if hasattr(px, "scatter_map"):
-                fig_map = px.scatter_map(**map_kwargs)
-                fig_map.update_layout(
-                    map_style="open-street-map", margin=dict(l=0, r=0, t=10, b=0)
-                )
-            else:
-                fig_map = px.scatter_mapbox(**map_kwargs)
-                fig_map.update_layout(
-                    mapbox_style="open-street-map", margin=dict(l=0, r=0, t=10, b=0)
-                )
-
-            st.plotly_chart(fig_map, use_container_width=True)
 
     # ==========================================================================
     # TAB 2: SIMULATOR WHAT-IF INTERAKTIF
@@ -1137,79 +1383,465 @@ def main():
         st.plotly_chart(fig_sens, use_container_width=True)
 
     # ==========================================================================
-    # TAB 3: PREDIKSI BATCH (UNGGAH BERKAS CSV / PARQUET)
+    # TAB 3: PREDIKSI E2E FIRMS & BATCH TABULAR
     # ==========================================================================
     with tab3:
-        st.subheader("Uji Inferensi Batch pada Data Kejadian Baru")
-        st.markdown(
-            "Unggah berkas `.csv` atau `.parquet` yang berisi fitur klaster kebakaran untuk menghitung "
-            "prediksi durasi pemadaman (`pred_duration_days`) dan tingkat risiko operasional secara otomatis."
-        )
-
-        # Sediakan template CSV untuk diunduh penguji
-        sample_csv = df[
+        st.subheader("Prediksi Batch / Unggah Berkas")
+        inference_mode = st.radio(
+            "Pilih mode inferensi:",
             [
-                c
-                for c in [
-                    "event_id",
-                    "year",
-                    "centroid_lat",
-                    "centroid_lon",
-                    "is_peatland",
-                    "peat_depth_class",
-                    "peatland_ratio",
-                    "hotspot_count",
-                    "max_frp",
-                ]
-                if c in df.columns
-            ]
-        ].head(10)
-
-        st.download_button(
-            label="⬇️ Unduh Contoh Berkas Uji (sample_events_input.csv)",
-            data=sample_csv.to_csv(index=False).encode("utf-8"),
-            file_name="sample_events_input.csv",
-            mime="text/csv",
+                "Mode A — Inferensi End-to-End NASA FIRMS",
+                "Mode B — Prediksi Batch Fitur Tabular",
+            ],
+            horizontal=True,
         )
 
-        uploaded = st.file_uploader(
-            "Unggah Berkas Kejadian (.csv atau .parquet):", type=["csv", "parquet"]
-        )
-        if uploaded is not None:
-            try:
-                in_df = (
-                    pd.read_csv(uploaded)
-                    if uploaded.name.endswith(".csv")
-                    else pd.read_parquet(uploaded)
+        if inference_mode.startswith("Mode A"):
+            st.markdown(
+                "Unggah data FIRMS Near Real-Time `7d` atau harian `.csv` / `.txt`. "
+                "Sensor MODIS dan VIIRS digabung, klaster Kalimantan Tengah dipratinjau, "
+                "lalu model lokal menghasilkan prediksi setelah kejadian dipilih."
+            )
+            st.caption(
+                "Inferensi GEE memakai kredensial lokal yang telah terautentikasi dan "
+                "`GEE_PROJECT_ID` dari `env/.env`."
+            )
+            with st.expander("Atur parameter praproses Hotspots (FIRMS)", expanded=True):
+                radius_col, time_col = st.columns(2)
+                cluster_radius_km = radius_col.number_input(
+                    "Radius spasial klaster (km) (Default: 5.00)",
+                    min_value=0.1,
+                    max_value=100.0,
+                    value=float(CLUSTER_RADIUS_KM),
+                    step=0.5,
+                    help="Jarak maksimum antartitik untuk membuat hubungan spasial.",
                 )
-                preds = []
-                ylogs = []
-                levels = []
-                for _, r in in_df.iterrows():
-                    d_p, yl_p, _ = predict_duration_from_row(r, assets)
-                    lvl, _, _ = classify_operational_risk(
-                        d_p, int(r.get("is_peatland", 0))
+                cluster_time_tolerance_days = time_col.number_input(
+                    "Toleransi waktu klaster (hari) (Default: 3.00)",
+                    min_value=0.0,
+                    max_value=30.0,
+                    value=float(CLUSTER_TIME_TOLERANCE_DAYS),
+                    step=0.5,
+                    help="Selisih waktu maksimum antartitik yang boleh dihubungkan.",
+                )
+                viirs_confidence_labels = {
+                    "high": "High",
+                    "nominal": "Nominal + High",
+                    "low": "Low + Nominal + High",
+                }
+                confidence_col, modis_col = st.columns(2)
+                viirs_min_confidence = confidence_col.selectbox(
+                    "Confidence minimum VIIRS (Default: High)",
+                    options=VIIRS_CONFIDENCE_LEVELS,
+                    index=VIIRS_CONFIDENCE_LEVELS.index("high"),
+                    format_func=lambda level: viirs_confidence_labels[level],
+                    help="Confidence lebih rendah akan memasukkan lebih banyak titik VIIRS.",
+                )
+                modis_confidence_min = modis_col.slider(
+                    "Confidence minimum MODIS (Default: 90)",
+                    min_value=0,
+                    max_value=100,
+                    value=90,
+                    help="MODIS memakai confidence numerik pada rentang 0–100.",
+                )
+                st.caption(
+                    "Parameter ini mengubah filter dan pembentukan event. "
+                    "Grid 30×30 km, jendela ST 72 jam, checkpoint ST, dan model "
+                    "XGBoost tetap mengikuti konfigurasi terlatih."
+                )
+            firms_uploads = st.file_uploader(
+                "Unggah satu atau beberapa berkas FIRMS (.csv / .txt):",
+                type=["csv", "txt"],
+                accept_multiple_files=True,
+                key="firms_e2e_uploads",
+            )
+            if firms_uploads:
+                file_payloads = tuple(
+                    (uploaded_file.name, uploaded_file.getvalue())
+                    for uploaded_file in firms_uploads
+                )
+                khg_path = base_dir / "raw_sources" / "khg" / "khg_kalteng.shp"
+                preparation_failed = False
+                skipped_uploads = []
+                with st.spinner("Praproses & klastering titik panas FIRMS..."):
+                    try:
+                        (
+                            firms_points,
+                            event_preview,
+                            skipped_uploads,
+                        ) = prepare_firms_upload(
+                            file_payloads,
+                            str(base_dir),
+                            str(khg_path),
+                            cluster_radius_km,
+                            cluster_time_tolerance_days,
+                            viirs_min_confidence,
+                            modis_confidence_min,
+                        )
+                    except FirmsInputError as exc:
+                        preparation_failed = True
+                        st.error(f"Gagal membaca data FIRMS: {exc}")
+                        event_preview = pd.DataFrame()
+                        firms_points = pd.DataFrame()
+                    except OSError as exc:
+                        preparation_failed = True
+                        st.error(f"Gagal mengakses berkas FIRMS atau KHG: {exc}")
+                        event_preview = pd.DataFrame()
+                        firms_points = pd.DataFrame()
+
+                if skipped_uploads:
+                    st.warning(
+                        "Berkas berikut dilewati karena bukan data FIRMS yang dikenali:\n"
+                        + "\n".join(f"- {warning}" for warning in skipped_uploads)
                     )
-                    preds.append(round(d_p, 3))
-                    ylogs.append(round(yl_p, 4))
-                    levels.append(lvl)
+                if event_preview.empty:
+                    if not preparation_failed:
+                        st.info(
+                            "Tidak ada titik panas valid di wilayah Kalimantan Tengah pada "
+                            "berkas ini setelah filter tanggal, sensor, confidence, dan spasial."
+                        )
+                else:
+                    st.success(
+                        f"Praproses & klastering selesai: {len(firms_points):,} titik panas "
+                        f"valid membentuk {len(event_preview):,} klaster."
+                    )
+                    with st.expander(
+                        "Metrik pembentukan cluster/event", expanded=True
+                    ):
+                        cluster_metrics = st.columns(5)
+                        cluster_metrics[0].metric(
+                            "Radius jarak", f"≤ {cluster_radius_km:g} km"
+                        )
+                        cluster_metrics[1].metric(
+                            "Toleransi waktu",
+                            f"≤ {cluster_time_tolerance_days:g} hari",
+                        )
+                        cluster_metrics[2].metric(
+                            "Confidence minimum VIIRS",
+                            viirs_confidence_labels[viirs_min_confidence],
+                        )
+                        cluster_metrics[3].metric(
+                            "Confidence minimum MODIS",
+                            f"≥ {modis_confidence_min:.0f}",
+                        )
+                        cluster_metrics[4].metric(
+                            "Algoritma", "Conn. components"
+                        )
+                        st.markdown(
+                            "Dua titik panas dihubungkan jika **jarak haversine** "
+                            "dan **selisih waktu absolut** keduanya memenuhi ambang. "
+                            "Komponen terhubung menjadi satu event; karena sifatnya "
+                            "transitif, titik di ujung rantai dapat berjarak lebih dari "
+                            f"{cluster_radius_km:g} km atau lebih dari "
+                            f"{cluster_time_tolerance_days:g} hari satu sama lain."
+                        )
+                        st.caption(
+                            "Confidence dipakai untuk menyaring titik valid sebelum "
+                            "klastering. FRP bukan metrik pengelompokan; FRP hanya "
+                            "dipakai sebagai bobot centroid setelah klaster terbentuk."
+                        )
+                    preview_columns = [
+                        "event_id",
+                        "alarm_date",
+                        "centroid_lat",
+                        "centroid_lon",
+                        "hotspot_count",
+                        "max_frp",
+                        "is_peatland",
+                        "peat_depth_class",
+                        "sensor_sources",
+                        "obs_hours",
+                        "status_observasi_72j",
+                    ]
+                    st.dataframe(
+                        event_preview[preview_columns],
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                    event_lookup = event_preview.set_index("event_id").to_dict(
+                        orient="index"
+                    )
+                    selected_event_ids = st.multiselect(
+                        "Pilih kejadian untuk ekstraksi GEE dan inferensi:",
+                        options=event_preview["event_id"].tolist(),
+                        format_func=lambda event_id: (
+                            f"{event_id} · "
+                            f"{event_lookup[event_id]['hotspot_count']} titik · "
+                            f"{event_lookup[event_id]['status_observasi_72j']}"
+                        ),
+                        key=(
+                            f"firms_e2e_selection_{event_preview['event_id'].iloc[0]}_"
+                            f"{cluster_radius_km:g}_{cluster_time_tolerance_days:g}_"
+                            f"{viirs_min_confidence}_{modis_confidence_min}"
+                        ),
+                    )
+                    if st.button(
+                        "Jalankan Inferensi End-to-End",
+                        type="primary",
+                        disabled=not selected_event_ids,
+                    ):
+                        try:
+                            ee = initialize_earth_engine(base_dir)
+                            models = load_local_inference_models(artifacts_dir)
+                        except (EarthEngineSetupError, InferenceArtifactError) as exc:
+                            st.error(f"Inferensi belum dapat dimulai: {exc}")
+                        else:
+                            selected_rows = event_preview[
+                                event_preview["event_id"].isin(selected_event_ids)
+                            ]
+                            progress = st.progress(0)
+                            stage_status = st.empty()
+                            prediction_rows = []
+                            run_error = None
+                            total_steps = 1 + len(selected_rows) * len(PROGRESS_STAGES)
+                            progress.progress(int(100 / total_steps))
+                            stage_status.info("Praproses & Klastering FIRMS selesai")
+                            for event_number, (_, event_row) in enumerate(
+                                selected_rows.iterrows(), start=1
+                            ):
+                                def update_stage(stage: str, current=event_number):
+                                    stage_index = PROGRESS_STAGES.index(stage)
+                                    completed_steps = (
+                                        1
+                                        + (current - 1) * len(PROGRESS_STAGES)
+                                        + stage_index
+                                        + 1
+                                    )
+                                    progress.progress(
+                                        min(100, int(completed_steps * 100 / total_steps))
+                                    )
+                                    stage_status.info(
+                                        f"Kejadian {current}/{len(selected_rows)} — {stage}"
+                                    )
 
-                out_df = in_df.copy()
-                out_df["pred_y_log"] = ylogs
-                out_df["pred_duration_days"] = preds
-                out_df["status_peringatan_dini"] = levels
+                                try:
+                                    prediction = infer_event(
+                                        event_row,
+                                        firms_points,
+                                        base_dir,
+                                        artifacts_dir,
+                                        ee,
+                                        models,
+                                        progress_callback=update_stage,
+                                    )
+                                except (
+                                    FirmsInputError,
+                                    InferenceArtifactError,
+                                    RuntimeError,
+                                    OSError,
+                                    ValueError,
+                                    ImportError,
+                                ) as exc:
+                                    run_error = (
+                                        f"Inferensi {event_row['event_id']} gagal: {exc}"
+                                    )
+                                    st.error(
+                                        run_error
+                                    )
+                                    break
+                                risk_title, _, _ = classify_operational_risk(
+                                    prediction["pred_duration_days"],
+                                    int(prediction.get("is_peatland", 0)),
+                                )
+                                prediction["status_peringatan_dini"] = risk_title
+                                prediction_rows.append(prediction)
 
-                st.success(f"Berhasil memprediksi {len(out_df)} kejadian kebakaran!")
-                st.dataframe(out_df, use_container_width=True)
+                            if prediction_rows:
+                                results_df = pd.DataFrame(prediction_rows)
+                                st.session_state["firms_e2e_results"] = results_df
+                                st.session_state["firms_e2e_result_signature"] = (
+                                    tuple(event_preview["event_id"].tolist()),
+                                    float(cluster_radius_km),
+                                    float(cluster_time_tolerance_days),
+                                    viirs_min_confidence,
+                                    float(modis_confidence_min),
+                                )
+                                st.session_state["firms_e2e_error"] = run_error
+                                load_local_assets.clear()
+                                get_available_spatial_ids.clear()
+                                st.rerun()
 
-                st.download_button(
-                    label="⬇️ Unduh Hasil Prediksi (hasil_prediksi_durasi.csv)",
-                    data=out_df.to_csv(index=False).encode("utf-8"),
-                    file_name="hasil_prediksi_durasi.csv",
-                    mime="text/csv",
-                )
-            except Exception as exc:
-                st.error(f"Gagal memproses berkas: {exc}")
+                    results_df = st.session_state.get("firms_e2e_results")
+                    result_signature = st.session_state.get(
+                        "firms_e2e_result_signature"
+                    )
+                    current_result_signature = (
+                        tuple(event_preview["event_id"].tolist()),
+                        float(cluster_radius_km),
+                        float(cluster_time_tolerance_days),
+                        viirs_min_confidence,
+                        float(modis_confidence_min),
+                    )
+                    if (
+                        isinstance(results_df, pd.DataFrame)
+                        and result_signature == current_result_signature
+                    ):
+                        st.markdown("#### Hasil Prediksi E2E")
+                        saved_error = st.session_state.get("firms_e2e_error")
+                        if saved_error:
+                            st.error(saved_error)
+                        st.dataframe(
+                            results_df,
+                            use_container_width=True,
+                            hide_index=True,
+                        )
+                        st.download_button(
+                            label="⬇️ Unduh Hasil Inferensi E2E (.csv)",
+                            data=results_df.to_csv(index=False).encode("utf-8"),
+                            file_name="hasil_inferensi_firms_e2e.csv",
+                            mime="text/csv",
+                            key="download_firms_e2e_results",
+                        )
+                        st.markdown("#### Bagaimana prediksi dihasilkan?")
+                        st.caption(
+                            "Komposit satelit diproses oleh SegEarth-OV3 menjadi mask "
+                            "kelas, lalu ST-Transformer menghasilkan prediksi terbakar "
+                            "dan peta atensi spasial. Fitur terpilih dari tahapan ini "
+                            "digabung dengan fitur kejadian untuk prediksi akhir XGBoost. "
+                            "Atensi menunjukkan fokus spasial model, bukan probabilitas "
+                            "kebakaran atau penjelasan kausal. Untuk menjaga kompatibilitas "
+                            "model, `cum_burned_growth` tetap mengikuti definisi pipeline "
+                            "pelatihan; pertumbuhan sejak mask awal ditampilkan terpisah."
+                        )
+                        diagnostic_event_id = st.selectbox(
+                            "Pilih kejadian untuk melihat visualisasi tahapan",
+                            options=results_df["event_id"].astype(str).tolist(),
+                            key="firms_e2e_diagnostic_event",
+                        )
+                        diagnostic_row = results_df.loc[
+                            results_df["event_id"].astype(str) == diagnostic_event_id
+                        ].iloc[0]
+                        try:
+                            diagnostic_fig = render_e2e_diagnostic_panels(
+                                diagnostic_event_id, artifacts_dir
+                            )
+                            st.pyplot(diagnostic_fig, use_container_width=True)
+                            plt.close(diagnostic_fig)
+                        except (FileNotFoundError, KeyError, OSError, ValueError) as exc:
+                            st.error(f"Visualisasi tahapan tidak tersedia: {exc}")
+
+                        output_cols = st.columns(5)
+                        output_metrics = [
+                            ("Durasi XGBoost", "pred_duration_days", "hari"),
+                            ("Log-durasi", "pred_y_log", ""),
+                            ("ST burned mean", "st_pred_burned_mean", ""),
+                            ("ST atensi puncak", "st_attn_peak", ""),
+                            (
+                                "Pertumbuhan sejak mask awal",
+                                "cum_burned_growth_since_initial",
+                                "%",
+                            ),
+                        ]
+                        for column, (label, feature, suffix) in zip(
+                            output_cols, output_metrics
+                        ):
+                            value = pd.to_numeric(
+                                diagnostic_row.get(feature), errors="coerce"
+                            )
+                            if pd.isna(value):
+                                display_value = "—"
+                            elif suffix == "%":
+                                display_value = f"{value * 100:.2f}%"
+                            else:
+                                display_value = (
+                                    f"{value:.3f}{' ' + suffix if suffix else ''}"
+                                )
+                            column.metric(label, display_value)
+
+                        selected_features = assets.get("selected_features")
+                        if isinstance(selected_features, list) and selected_features:
+                            with st.expander(
+                                "Lihat fitur terpilih yang masuk ke XGBoost"
+                            ):
+                                model_inputs = pd.DataFrame(
+                                    {
+                                        "fitur": selected_features,
+                                        "nilai": [
+                                            diagnostic_row.get(name)
+                                            for name in selected_features
+                                        ],
+                                    }
+                                )
+                                st.dataframe(
+                                    model_inputs,
+                                    use_container_width=True,
+                                    hide_index=True,
+                                )
+
+        else:
+            st.markdown(
+                "Unggah `.csv` atau `.parquet` berisi fitur tabular kejadian untuk "
+                "menghitung `pred_duration_days` dan tingkat risiko operasional."
+            )
+
+            # Sediakan template CSV untuk diunduh penguji
+            sample_csv = df[
+                [
+                    c
+                    for c in [
+                        "event_id",
+                        "year",
+                        "centroid_lat",
+                        "centroid_lon",
+                        "is_peatland",
+                        "peat_depth_class",
+                        "peatland_ratio",
+                        "hotspot_count",
+                        "max_frp",
+                    ]
+                    if c in df.columns
+                ]
+            ].head(10)
+
+            st.download_button(
+                label="⬇️ Unduh Contoh Berkas Uji (sample_events_input.csv)",
+                data=sample_csv.to_csv(index=False).encode("utf-8"),
+                file_name="sample_events_input.csv",
+                mime="text/csv",
+            )
+
+            uploaded = st.file_uploader(
+                "Unggah Berkas Kejadian (.csv atau .parquet):",
+                type=["csv", "parquet"],
+                key="tabular_batch_upload",
+            )
+            if uploaded is not None:
+                try:
+                    in_df = (
+                        pd.read_csv(uploaded)
+                        if uploaded.name.endswith(".csv")
+                        else pd.read_parquet(uploaded)
+                    )
+                    preds = []
+                    ylogs = []
+                    levels = []
+                    for _, r in in_df.iterrows():
+                        d_p, yl_p, _ = predict_duration_from_row(r, assets)
+                        lvl, _, _ = classify_operational_risk(
+                            d_p, int(r.get("is_peatland", 0))
+                        )
+                        preds.append(round(d_p, 3))
+                        ylogs.append(round(yl_p, 4))
+                        levels.append(lvl)
+
+                    out_df = in_df.copy()
+                    out_df["pred_y_log"] = ylogs
+                    out_df["pred_duration_days"] = preds
+                    out_df["status_peringatan_dini"] = levels
+
+                    st.success(
+                        f"Berhasil memprediksi {len(out_df)} kejadian kebakaran!"
+                    )
+                    st.dataframe(out_df, use_container_width=True)
+
+                    st.download_button(
+                        label="⬇️ Unduh Hasil Prediksi (hasil_prediksi_durasi.csv)",
+                        data=out_df.to_csv(index=False).encode("utf-8"),
+                        file_name="hasil_prediksi_durasi.csv",
+                        mime="text/csv",
+                    )
+                except Exception as exc:
+                    st.error(f"Gagal memproses berkas: {exc}")
 
 
 if __name__ == "__main__":
