@@ -11,12 +11,12 @@ import io
 import json
 import os
 import re
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any
 
 import numpy as np
 import pandas as pd
-
 
 LAT_MIN = -3.65
 LAT_MAX = 0.85
@@ -150,8 +150,7 @@ def _normalize_acq_time(value: Any) -> str | None:
     if pd.isna(value):
         return None
     text = str(value).strip()
-    if text.endswith(".0"):
-        text = text[:-2]
+    text = text.removesuffix(".0")
     digits = re.sub(r"\D", "", text)
     if not digits or len(digits) > 4:
         return None
@@ -209,7 +208,9 @@ def _standardize_firms_file(
     frame = pd.DataFrame(index=raw.index)
     frame["latitude"] = pd.to_numeric(raw["latitude"], errors="coerce")
     frame["longitude"] = pd.to_numeric(raw["longitude"], errors="coerce")
-    frame["frp"] = pd.to_numeric(raw["frp"], errors="coerce") if "frp" in raw else np.nan
+    frame["frp"] = (
+        pd.to_numeric(raw["frp"], errors="coerce") if "frp" in raw else np.nan
+    )
     frame["confidence"] = raw["confidence"].astype(str).str.strip().str.lower()
     frame["sensor_source"] = np.where(viirs_rows, "VIIRS", "MODIS")
 
@@ -239,9 +240,7 @@ def _standardize_firms_file(
     else:
         type_mask = pd.Series(True, index=raw.index)
     confidence_ranks = frame["confidence"].map(VIIRS_CONFIDENCE_RANK)
-    viirs_confidence = confidence_ranks.ge(
-        VIIRS_CONFIDENCE_RANK[viirs_min_confidence]
-    )
+    viirs_confidence = confidence_ranks.ge(VIIRS_CONFIDENCE_RANK[viirs_min_confidence])
     modis_confidence = pd.to_numeric(raw["confidence"], errors="coerce").ge(
         modis_confidence_min
     )
@@ -278,21 +277,22 @@ def load_and_cluster_firms(
         cluster_time_tolerance_days = float(cluster_time_tolerance_days)
         modis_confidence_min = float(modis_confidence_min)
     except (TypeError, ValueError) as exc:
-        raise FirmsInputError("Parameter klaster/confidence harus berupa angka.") from exc
+        raise FirmsInputError(
+            "Parameter klaster/confidence harus berupa angka."
+        ) from exc
     viirs_min_confidence = str(viirs_min_confidence).strip().lower()
     if not np.isfinite(cluster_radius_km) or cluster_radius_km <= 0:
-        raise FirmsInputError("Radius klaster harus berupa angka lebih besar dari 0 km.")
-    if (
-        not np.isfinite(cluster_time_tolerance_days)
-        or cluster_time_tolerance_days < 0
-    ):
+        raise FirmsInputError(
+            "Radius klaster harus berupa angka lebih besar dari 0 km."
+        )
+    if not np.isfinite(cluster_time_tolerance_days) or cluster_time_tolerance_days < 0:
         raise FirmsInputError("Toleransi waktu klaster tidak boleh negatif.")
     if viirs_min_confidence not in VIIRS_CONFIDENCE_LEVELS:
-        raise FirmsInputError(
-            "Confidence minimum VIIRS harus low, nominal, atau high."
-        )
+        raise FirmsInputError("Confidence minimum VIIRS harus low, nominal, atau high.")
     if not np.isfinite(modis_confidence_min) or not 0 <= modis_confidence_min <= 100:
-        raise FirmsInputError("Confidence minimum MODIS harus berada pada rentang 0–100.")
+        raise FirmsInputError(
+            "Confidence minimum MODIS harus berada pada rentang 0–100."
+        )
 
     payloads = [_file_payload(upload) for upload in uploads]
     if not payloads:
@@ -479,7 +479,9 @@ def _overlay_khg(points: pd.DataFrame, khg_path: Path) -> pd.DataFrame:
     )
     joined["is_peatland"] = joined["peat_depth_class"].gt(0).astype(int)
     return pd.DataFrame(
-        joined.drop(columns=["geometry", "index_right", "__peat_depth_num"], errors="ignore")
+        joined.drop(
+            columns=["geometry", "index_right", "__peat_depth_num"], errors="ignore"
+        )
     )
 
 
@@ -505,9 +507,11 @@ def _cluster_events(
     tree = BallTree(coords, metric="haversine")
     radius = cluster_radius_km / EARTH_RADIUS_KM
     neighbors = tree.query_radius(coords, r=radius)
-    timestamps = pd.to_datetime(points["timestamp"], utc=True).to_numpy(
-        dtype="datetime64[ns]"
-    ).astype(np.int64)
+    timestamps = (
+        pd.to_datetime(points["timestamp"], utc=True)
+        .to_numpy(dtype="datetime64[ns]")
+        .astype(np.int64)
+    )
     time_limit_ns = int(pd.Timedelta(days=cluster_time_tolerance_days).value)
     edge_rows: list[int] = []
     edge_cols: list[int] = []
@@ -556,7 +560,7 @@ def _cluster_events(
                 "is_peatland": int(peat_ratio >= 0.30),
                 "peatland_ratio": round(peat_ratio, 4),
                 "peat_depth_class": depth_class,
-                "hotspot_count": int(len(group)),
+                "hotspot_count": len(group),
                 "max_frp": float(group["frp"].max()),
                 "mean_frp": float(group["frp"].mean()),
                 "mean_bt": float(group["bt_fire"].mean()),
@@ -576,7 +580,9 @@ def load_khg(project_root: str | Path):
     try:
         import geopandas as gpd
     except ImportError as exc:
-        raise InferenceArtifactError("Modul geopandas diperlukan untuk ekstraksi KHG.") from exc
+        raise InferenceArtifactError(
+            "Modul geopandas diperlukan untuk ekstraksi KHG."
+        ) from exc
     path = Path(project_root) / "raw_sources" / "khg" / "khg_kalteng.shp"
     if not path.is_file():
         raise InferenceArtifactError(f"Shapefile KHG lokal tidak ditemukan: {path}")
@@ -639,8 +645,8 @@ def _empty_dummy(ee, band_names: Sequence[str], scale_m: int = 1000):
 
 
 def _build_grid(ee, centroid_lat: float, centroid_lon: float):
-    from shapely.geometry import box
     import geopandas as gpd
+    from shapely.geometry import box
 
     deg_per_km_lat = 1.0 / 110.574
     deg_per_km_lon = 1.0 / (111.320 * np.cos(np.radians(centroid_lat)))
@@ -671,13 +677,18 @@ def _build_grid(ee, centroid_lat: float, centroid_lon: float):
                 }
             )
             features.append(
-                ee.Feature(ee.Geometry.Rectangle([x0, y0, x1, y1]), {"cell_id": cell_id})
+                ee.Feature(
+                    ee.Geometry.Rectangle([x0, y0, x1, y1]), {"cell_id": cell_id}
+                )
             )
     grid_gdf = gpd.GeoDataFrame(cells, crs="EPSG:4326")
     grid_fc = ee.FeatureCollection(features)
     bbox = ee.Geometry.Rectangle([lon_min, lat_min, lon_max, lat_max])
-    return grid_gdf, grid_fc, bbox, np.array(
-        [lon_min, lat_min, lon_max, lat_max], dtype=np.float64
+    return (
+        grid_gdf,
+        grid_fc,
+        bbox,
+        np.array([lon_min, lat_min, lon_max, lat_max], dtype=np.float64),
     )
 
 
@@ -765,7 +776,9 @@ def _download_rgb_pair(ee, image_pre, image_active, bounds):
         }
     )
     pre = np.stack([raw[name] for name in ("SWIR_pre", "NIR_pre", "RED_pre")], axis=-1)
-    active = np.stack([raw[name] for name in ("SWIR_act", "NIR_act", "RED_act")], axis=-1)
+    active = np.stack(
+        [raw[name] for name in ("SWIR_act", "NIR_act", "RED_act")], axis=-1
+    )
     return np.nan_to_num(
         np.stack([pre, active]).astype(np.float32),
         nan=0.0,
@@ -774,7 +787,9 @@ def _download_rgb_pair(ee, image_pre, image_active, bounds):
     )
 
 
-def _clear_observation_mask(ee, geometry, start_date: str, end_date: str, output_band: str):
+def _clear_observation_mask(
+    ee, geometry, start_date: str, end_date: str, output_band: str
+):
     sentinel = (
         ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
         .filterBounds(geometry)
@@ -786,10 +801,7 @@ def _clear_observation_mask(ee, geometry, start_date: str, end_date: str, output
         .filterDate(start_date, end_date)
     )
     sentinel_valid = sentinel.linkCollection(cloud_score, ["cs_cdf"]).map(
-        lambda image: image.select("cs_cdf")
-        .gte(0.60)
-        .toUint8()
-        .rename(output_band)
+        lambda image: image.select("cs_cdf").gte(0.60).toUint8().rename(output_band)
     )
 
     def landsat_valid(image):
@@ -804,9 +816,7 @@ def _clear_observation_mask(ee, geometry, start_date: str, end_date: str, output
             .rename(output_band)
         )
 
-    empty = ee.ImageCollection(
-        [ee.Image.constant(0).toUint8().rename(output_band)]
-    )
+    empty = ee.ImageCollection([ee.Image.constant(0).toUint8().rename(output_band)])
     landsat_8 = (
         ee.ImageCollection("LANDSAT/LC08/C02/T1_L2")
         .filterBounds(geometry)
@@ -901,9 +911,11 @@ def _build_static_baseline(ee, bbox, start_date: str, alarm_day: str):
         .clip(bbox)
         .setDefaultProjection("EPSG:4326", None, 30)
     )
-    terrain = ee.Terrain.products(dem).select(
-        ["DSM", "slope", "aspect"], ["elev_m", "slope_deg", "aspect_deg"]
-    ).toFloat()
+    terrain = (
+        ee.Terrain.products(dem)
+        .select(["DSM", "slope", "aspect"], ["elev_m", "slope_deg", "aspect_deg"])
+        .toFloat()
+    )
     dummy_lst = _empty_dummy(ee, ["night_lst_k"], 1000)
 
     def prepare_lst(image):
@@ -944,9 +956,9 @@ def _build_static_baseline(ee, bbox, start_date: str, alarm_day: str):
         .select(["VV", "VH"], ["sar_vv", "sar_vh"])
         .map(lambda image: image.clip(bbox).toFloat())
     )
-    sar_default = ee.Image.constant([-10.0, -16.0]).rename(
-        ["sar_vv", "sar_vh"]
-    ).toFloat()
+    sar_default = (
+        ee.Image.constant([-10.0, -16.0]).rename(["sar_vv", "sar_vh"]).toFloat()
+    )
     base_sar = (
         sar.filterDate(start_date, alarm_day)
         .merge(ee.ImageCollection([dummy_sar]))
@@ -982,9 +994,7 @@ def _extract_peat_grid(grid_gdf, khg):
     if intersection.empty:
         return fractions, depths
     intersection["area_m2"] = intersection.geometry.area
-    intersection["weighted_depth"] = (
-        intersection["area_m2"] * intersection["depth_cm"]
-    )
+    intersection["weighted_depth"] = intersection["area_m2"] * intersection["depth_cm"]
     aggregate = intersection.groupby("cell_id", as_index=False).agg(
         total_area=("area_m2", "sum"),
         sum_weighted_depth=("weighted_depth", "sum"),
@@ -1024,9 +1034,7 @@ def _extract_firms_grid(grid_gdf, event_points: pd.DataFrame, alarm_date):
         longitudes = window["longitude"].to_numpy()[None, :]
         frp = window["frp"].clip(lower=1.0).to_numpy()[None, :]
         dlat = (centers_lat - latitudes) * 110.574
-        dlon = (centers_lon - longitudes) * (
-            111.320 * np.cos(np.deg2rad(centers_lat))
-        )
+        dlon = (centers_lon - longitudes) * (111.320 * np.cos(np.deg2rad(centers_lat)))
         distance = np.sqrt(dlat**2 + dlon**2) + 0.5
         values[:, 3, step] = np.sum(frp / (distance**2), axis=1)
         points = window.reset_index(drop=True).copy()
@@ -1043,12 +1051,9 @@ def _extract_firms_grid(grid_gdf, event_points: pd.DataFrame, alarm_date):
             predicate="intersects",
         )
         if not joined.empty:
-            joined = (
-                joined.sort_values(
-                    ["_firms_point_id", "cell_id"], kind="stable"
-                )
-                .drop_duplicates("_firms_point_id", keep="first")
-            )
+            joined = joined.sort_values(
+                ["_firms_point_id", "cell_id"], kind="stable"
+            ).drop_duplicates("_firms_point_id", keep="first")
         if not joined.empty:
             grouped = joined.groupby("cell_id").agg(
                 count=("frp", "count"),
@@ -1096,9 +1101,7 @@ def _extract_full_grid_tensor(
         .select(["sm_surface", "sm_rootzone"], ["smap_sm_surface", "smap_sm_rootzone"])
         .map(lambda image: image.toFloat())
     )
-    dummy_smap = _empty_dummy(
-        ee, ["smap_sm_surface", "smap_sm_rootzone"], 9000
-    )
+    dummy_smap = _empty_dummy(ee, ["smap_sm_surface", "smap_sm_rootzone"], 9000)
     carbon_monoxide = (
         ee.ImageCollection("COPERNICUS/S5P/OFFL/L3_CO")
         .filterBounds(bbox)
@@ -1141,14 +1144,18 @@ def _extract_full_grid_tensor(
             .toFloat()
         )
         era_state = (
-            era5.filterDate(start.strftime("%Y-%m-%dT%H:%M:%S"), end.strftime("%Y-%m-%dT%H:%M:%S"))
+            era5.filterDate(
+                start.strftime("%Y-%m-%dT%H:%M:%S"), end.strftime("%Y-%m-%dT%H:%M:%S")
+            )
             .select(state_bands)
             .merge(ee.ImageCollection([dummy_state]))
             .mean()
             .toFloat()
         )
         era_flux = (
-            era5.filterDate(start.strftime("%Y-%m-%dT%H:%M:%S"), end.strftime("%Y-%m-%dT%H:%M:%S"))
+            era5.filterDate(
+                start.strftime("%Y-%m-%dT%H:%M:%S"), end.strftime("%Y-%m-%dT%H:%M:%S")
+            )
             .select(flux_bands)
             .merge(ee.ImageCollection([dummy_flux]))
             .sum()
@@ -1165,11 +1172,7 @@ def _extract_full_grid_tensor(
         )
         sar_step = (
             sar.filterDate(sar_start, sar_end)
-            .merge(
-                ee.ImageCollection(
-                    [_empty_dummy(ee, ["sar_vv", "sar_vh"], 100)]
-                )
-            )
+            .merge(ee.ImageCollection([_empty_dummy(ee, ["sar_vv", "sar_vh"], 100)]))
             .median()
             .unmask(base_sar)
             .toFloat()
@@ -1198,9 +1201,7 @@ def _extract_full_grid_tensor(
         scale=500,
         tileScale=2,
     ).getInfo()
-    raw = np.full(
-        (GRID_SIDE * GRID_SIDE, len(all_names)), np.nan, dtype=np.float32
-    )
+    raw = np.full((GRID_SIDE * GRID_SIDE, len(all_names)), np.nan, dtype=np.float32)
     name_to_column = {name: index for index, name in enumerate(all_names)}
     for feature in result.get("features", []):
         properties = feature.get("properties", {})
@@ -1210,7 +1211,9 @@ def _extract_full_grid_tensor(
             if value is not None:
                 raw[cell_id, column] = float(value)
 
-    tensor = np.zeros((GRID_SIDE * GRID_SIDE, len(ENV_FEATURE_NAMES), L_IN), dtype=np.float32)
+    tensor = np.zeros(
+        (GRID_SIDE * GRID_SIDE, len(ENV_FEATURE_NAMES), L_IN), dtype=np.float32
+    )
     tensor[:, 0:4, :] = firms
     tensor[:, 20:23, :] = np.nan_to_num(raw[:, 0:3], nan=0.0)[:, :, None]
     tensor[:, 23, :] = peat_fraction[:, None]
@@ -1225,9 +1228,7 @@ def _extract_full_grid_tensor(
         tensor[:, 5, step] = lst_values - base_lst_values
         defaults = [301.0, 295.0, 0.0, 0.0, 0.0, 0.0, 0.25, 0.28, 0.32, 0.25, 0.30]
         for offset, fallback in enumerate(defaults, start=1):
-            tensor[:, 5 + offset, step] = np.nan_to_num(
-                values[:, offset], nan=fallback
-            )
+            tensor[:, 5 + offset, step] = np.nan_to_num(values[:, offset], nan=fallback)
         tensor[:, 17, step] = np.where(
             np.isnan(values[:, 12]), base_sar_vv, values[:, 12]
         )
@@ -1262,9 +1263,7 @@ def _persist_spatial_inputs(
     valid_qa, jrc_water, land_mask = _download_aux_masks(
         ee, bounds, pre_start, alarm_day, active_end
     )
-    valid_mask = (
-        valid_qa & (np.abs(composites).sum(axis=-1) > 1e-4)
-    ).astype(np.uint8)
+    valid_mask = (valid_qa & (np.abs(composites).sum(axis=-1) > 1e-4)).astype(np.uint8)
     grid_tensor = _extract_full_grid_tensor(
         ee, event_row, grid_gdf, grid_fc, bbox, khg, event_points
     )
@@ -1330,9 +1329,7 @@ class SegEarthOV3Segmenter:
             pre = self._norm_rgb(image_pre)
             nonzero_pre = pre.sum(axis=-1) > 1e-4
             observed_pre = (
-                (valid_pre > 0) & nonzero_pre
-                if valid_pre is not None
-                else nonzero_pre
+                (valid_pre > 0) & nonzero_pre if valid_pre is not None else nonzero_pre
             )
             clean = np.where(
                 observed_active[..., None],
@@ -1354,11 +1351,7 @@ class SegEarthOV3Segmenter:
         if land_mask is not None:
             is_land = land_mask > 0
         else:
-            dark_water = (
-                (clean[..., 0] < 0.08)
-                & (clean[..., 1] < 0.08)
-                & observed_any
-            )
+            dark_water = (clean[..., 0] < 0.08) & (clean[..., 1] < 0.08) & observed_any
             labels, component_count = label(dark_water)
             is_land = np.ones((height, width), dtype=bool)
             for component_id in range(1, component_count + 1):
@@ -1401,12 +1394,10 @@ class SegEarthOV3Segmenter:
             ) * (1.0 - 0.7 * p_scar)
         else:
             p_canal = p_water * (1.0 - 0.7 * p_scar)
-        semantic = np.stack(
-            [p_fire, p_scar, p_forest, p_shrub, p_canal], axis=0
+        semantic = np.stack([p_fire, p_scar, p_forest, p_shrub, p_canal], axis=0)
+        semantic = (
+            np.clip(semantic, 0.0, 1.0) * land_valid.astype(np.float32)[None, :, :]
         )
-        semantic = np.clip(semantic, 0.0, 1.0) * land_valid.astype(np.float32)[
-            None, :, :
-        ]
         instance = np.zeros_like(semantic)
         for class_id in range(5):
             local_mean = uniform_filter(semantic[class_id], size=5)
@@ -1415,14 +1406,16 @@ class SegEarthOV3Segmenter:
                 0.0,
                 1.0,
             )
-            instance[class_id] = self._sigmoid(
-                (edge_boost - 0.48) * 10.0
-            ) * (semantic[class_id] > 0.25)
+            instance[class_id] = self._sigmoid((edge_boost - 0.48) * 10.0) * (
+                semantic[class_id] > 0.25
+            )
         fused = np.maximum(semantic, instance)
         if land_valid.any():
             presence = np.array(
                 [
-                    1.0 if np.percentile(fused[class_id][land_valid], 98) > 0.35 else 0.15
+                    1.0
+                    if np.percentile(fused[class_id][land_valid], 98) > 0.35
+                    else 0.15
                     for class_id in range(5)
                 ],
                 dtype=np.float32,
@@ -1438,8 +1431,8 @@ class SegEarthOV3Segmenter:
 
 
 def _build_st_transformer(torch):
-    import torch.nn as nn
-    import torch.nn.functional as functional
+    from torch import nn
+    from torch.nn import functional
 
     class SparseMultiHeadSelfAttention(nn.Module):
         def __init__(self, d_model, n_heads, sparsity_q=0.80, dropout=0.1):
@@ -1457,23 +1450,27 @@ def _build_st_transformer(torch):
 
         def forward(self, values, key_reliability=None):
             batch, count, dims = values.shape
-            query = self.W_q(values).view(
-                batch, count, self.n_heads, self.d_k
-            ).transpose(1, 2)
-            key = self.W_k(values).view(
-                batch, count, self.n_heads, self.d_k
-            ).transpose(1, 2)
-            value = self.W_v(values).view(
-                batch, count, self.n_heads, self.d_k
-            ).transpose(1, 2)
+            query = (
+                self.W_q(values)
+                .view(batch, count, self.n_heads, self.d_k)
+                .transpose(1, 2)
+            )
+            key = (
+                self.W_k(values)
+                .view(batch, count, self.n_heads, self.d_k)
+                .transpose(1, 2)
+            )
+            value = (
+                self.W_v(values)
+                .view(batch, count, self.n_heads, self.d_k)
+                .transpose(1, 2)
+            )
             scores = torch.matmul(query, key.transpose(-2, -1)) / (self.d_k**0.5)
             if key_reliability is not None:
                 scores = scores + torch.log(
                     key_reliability.clamp(min=1e-3)[:, None, None, :]
                 )
-            threshold = torch.quantile(
-                scores, self.sparsity_q, dim=-1, keepdim=True
-            )
+            threshold = torch.quantile(scores, self.sparsity_q, dim=-1, keepdim=True)
             sparse_scores = torch.where(
                 scores >= threshold, scores, torch.full_like(scores, -1e4)
             )
@@ -1638,7 +1635,9 @@ def _extract_geom_and_grid(
     swir_path = artifacts_dir / "swir_nir_red_composites" / f"{event_id}.npz"
     with np.load(swir_path, allow_pickle=True) as composites_file:
         composites = composites_file["composites"]
-        valid = composites_file["valid_mask"] if "valid_mask" in composites_file else None
+        valid = (
+            composites_file["valid_mask"] if "valid_mask" in composites_file else None
+        )
         jrc = composites_file["jrc_water"] if "jrc_water" in composites_file else None
         land = composites_file["land_mask"] if "land_mask" in composites_file else None
     if composites.ndim == 4 and composites.shape[0] >= 2:
@@ -1703,7 +1702,9 @@ def _extract_geom_and_grid(
     if firebreak.any():
         distance = distance_transform_edt(~firebreak) * pixel_km
         distance_to_firebreak = (
-            float(distance[fire].min()) if fire.any() else float(distance[height // 2, width // 2])
+            float(distance[fire].min())
+            if fire.any()
+            else float(distance[height // 2, width // 2])
         )
     else:
         distance = np.full((height, width), 15.0, dtype=np.float32)
@@ -1748,9 +1749,10 @@ def _extract_geom_and_grid(
         lst_anomaly = env[:, idx_lst, step]
         moisture = 0.5 * (env[:, idx_swvl3, step] + env[:, idx_smap_root, step])
         thermal = 0.5 * frp + 0.5 * idwfi
-        hot_signal = np.clip(
-            thermal / (np.percentile(thermal, 95) + 1e-3), 0.0, 1.0
-        ) * active_land
+        hot_signal = (
+            np.clip(thermal / (np.percentile(thermal, 95) + 1e-3), 0.0, 1.0)
+            * active_land
+        )
         dry_peat = peat_fraction * (moisture < 0.45).astype(np.float32) * active_land
         smolder = dry_peat * np.clip((lst_anomaly - 1.0) / 4.0, 0.0, 1.0)
         burn_increment = 0.08 * hot_signal + 0.05 * smolder
@@ -1758,9 +1760,7 @@ def _extract_geom_and_grid(
         delta = np.minimum(burn_increment, vegetation)
         forest_ratio = current[:, 2] / (vegetation + 1e-6)
         current[:, 2] = np.clip(current[:, 2] - delta * forest_ratio, 0.0, 1.0)
-        current[:, 3] = np.clip(
-            current[:, 3] - delta * (1.0 - forest_ratio), 0.0, 1.0
-        )
+        current[:, 3] = np.clip(current[:, 3] - delta * (1.0 - forest_ratio), 0.0, 1.0)
         current[:, 1] = np.clip(current[:, 1] + delta, 0.0, 1.0)
         current[:, 0] = np.clip(hot_signal * 0.5 * active_land, 0.0, 1.0)
         seg_time[:, :, step] = current
@@ -1809,7 +1809,9 @@ def _extract_geom_and_grid(
         "seg_firebreak_ratio": float(base_seg[:, 4].mean()),
         "seg_cloud_sea_ratio": float(base_seg[:, 5].mean()),
         "cum_burned_final_ratio": float(seg_time[:, 1, -1].mean()),
-        "cum_burned_growth": float(seg_time[:, 1, -1].mean() - seg_time[:, 1, 0].mean()),
+        "cum_burned_growth": float(
+            seg_time[:, 1, -1].mean() - seg_time[:, 1, 0].mean()
+        ),
         "cum_burned_growth_since_initial": float(
             seg_time[:, 1, -1].mean() - base_seg[:, 1].mean()
         ),
@@ -1833,7 +1835,12 @@ def _predict_st_features(
     with torch.no_grad():
         burned, latent, attention = transformer(values)
         cell_importance = (
-            attention[0].mean(dim=0).mean(dim=0).cpu().numpy().reshape(GRID_SIDE, GRID_SIDE)
+            attention[0]
+            .mean(dim=0)
+            .mean(dim=0)
+            .cpu()
+            .numpy()
+            .reshape(GRID_SIDE, GRID_SIDE)
         )
         burned_map = burned[0].cpu().numpy().reshape(GRID_SIDE, GRID_SIDE)
     features = {
@@ -1892,9 +1899,7 @@ def _append_event_metadata(artifacts_dir: Path, row: dict[str, Any]) -> None:
     os.replace(temp_path, path)
 
 
-def _append_feature_table(
-    path: Path, record: dict[str, Any]
-) -> None:
+def _append_feature_table(path: Path, record: dict[str, Any]) -> None:
     existing = pd.read_parquet(path) if path.is_file() else pd.DataFrame()
     combined = pd.concat(
         [existing, pd.DataFrame([record])],

@@ -22,11 +22,11 @@ import streamlit as st
 from inference_e2e import (
     CLUSTER_RADIUS_KM,
     CLUSTER_TIME_TOLERANCE_DAYS,
+    PROGRESS_STAGES,
+    VIIRS_CONFIDENCE_LEVELS,
     EarthEngineSetupError,
     FirmsInputError,
     InferenceArtifactError,
-    PROGRESS_STAGES,
-    VIIRS_CONFIDENCE_LEVELS,
     infer_event,
     initialize_earth_engine,
     load_and_cluster_firms,
@@ -744,9 +744,7 @@ def render_e2e_diagnostic_panels(event_id: str, artifacts_dir: Path):
     )
     seg_mask = np.clip(np.nan_to_num(seg_mask, nan=5.0).astype(int), 0, N_CLASSES - 1)
     attention_map = np.nan_to_num(attention_map, nan=0.0, posinf=0.0, neginf=0.0)
-    pred_burned_map = np.nan_to_num(
-        pred_burned_map, nan=0.0, posinf=0.0, neginf=0.0
-    )
+    pred_burned_map = np.nan_to_num(pred_burned_map, nan=0.0, posinf=0.0, neginf=0.0)
 
     fig, axes = plt.subplots(1, 4, figsize=(18, 4.8), dpi=120)
     axes[0].imshow(satellite)
@@ -754,9 +752,7 @@ def render_e2e_diagnostic_panels(event_id: str, artifacts_dir: Path):
     segmentation = axes[1].imshow(
         seg_mask,
         cmap=mcolors.ListedColormap(CLASS_COLORS),
-        norm=mcolors.BoundaryNorm(
-            np.arange(-0.5, N_CLASSES + 0.5), N_CLASSES
-        ),
+        norm=mcolors.BoundaryNorm(np.arange(-0.5, N_CLASSES + 0.5), N_CLASSES),
     )
     axes[1].set_title("Segmentasi SegEarth-OV3", fontweight="bold")
     seg_colorbar = fig.colorbar(
@@ -914,9 +910,7 @@ def render_tab1_event_details(
         else None
     )
     is_peat = int(row.get("is_peatland", 0))
-    risk_title, risk_color, risk_action = classify_operational_risk(
-        pred_days, is_peat
-    )
+    risk_title, risk_color, risk_action = classify_operational_risk(pred_days, is_peat)
 
     m1, m2, m3, m4 = st.columns(4)
     m1.metric(
@@ -999,9 +993,7 @@ def render_tab1_event_details(
             map_df.get("duration_days", pd.Series(1.0, index=map_df.index)),
             errors="coerce",
         ).fillna(1.0)
-        map_df["Bin Durasi"] = map_df.get(
-            "duration_bin", DURATION_BIN_MISSING
-        )
+        map_df["Bin Durasi"] = map_df.get("duration_bin", DURATION_BIN_MISSING)
         map_kwargs = dict(
             data_frame=map_df.head(300),
             lat="centroid_lat",
@@ -1195,28 +1187,20 @@ def main():
                     filtered_df["peatland_ratio"], errors="coerce"
                 ).ge(0.30)
                 filtered_df = filtered_df[
-                    peat_mask
-                    if eco_filter == "Lahan Gambut (Peatland)"
-                    else ~peat_mask
+                    peat_mask if eco_filter == "Lahan Gambut (Peatland)" else ~peat_mask
                 ]
             elif "peat_depth_class" in filtered_df.columns:
                 peat_mask = filtered_df["peat_depth_class"].apply(
                     lambda value: parse_peat_depth_class(value, default=0) > 0
                 )
                 filtered_df = filtered_df[
-                    peat_mask
-                    if eco_filter == "Lahan Gambut (Peatland)"
-                    else ~peat_mask
+                    peat_mask if eco_filter == "Lahan Gambut (Peatland)" else ~peat_mask
                 ]
 
         if duration_filter != "Semua Durasi":
-            filtered_df = filtered_df[
-                filtered_df["duration_bin"] == duration_filter
-            ]
+            filtered_df = filtered_df[filtered_df["duration_bin"] == duration_filter]
         if split_filter != "Semua Split" and "split" in filtered_df.columns:
-            filtered_df = filtered_df[
-                filtered_df["split"].astype(str) == split_filter
-            ]
+            filtered_df = filtered_df[filtered_df["split"].astype(str) == split_filter]
         if only_with_media:
             filtered_df = filtered_df[
                 filtered_df["event_id"].astype(str).isin(available_spatial_ids)
@@ -1406,7 +1390,9 @@ def main():
                 "Inferensi GEE memakai kredensial lokal yang telah terautentikasi dan "
                 "`GEE_PROJECT_ID` dari `env/.env`."
             )
-            with st.expander("Atur parameter praproses Hotspots (FIRMS)", expanded=True):
+            with st.expander(
+                "Atur parameter praproses Hotspots (FIRMS)", expanded=True
+            ):
                 radius_col, time_col = st.columns(2)
                 cluster_radius_km = radius_col.number_input(
                     "Radius spasial klaster (km) (Default: 5.00)",
@@ -1505,9 +1491,7 @@ def main():
                         f"Praproses & klastering selesai: {len(firms_points):,} titik panas "
                         f"valid membentuk {len(event_preview):,} klaster."
                     )
-                    with st.expander(
-                        "Metrik pembentukan cluster/event", expanded=True
-                    ):
+                    with st.expander("Metrik pembentukan cluster/event", expanded=True):
                         cluster_metrics = st.columns(5)
                         cluster_metrics[0].metric(
                             "Radius jarak", f"≤ {cluster_radius_km:g} km"
@@ -1524,9 +1508,7 @@ def main():
                             "Confidence minimum MODIS",
                             f"≥ {modis_confidence_min:.0f}",
                         )
-                        cluster_metrics[4].metric(
-                            "Algoritma", "Conn. components"
-                        )
+                        cluster_metrics[4].metric("Algoritma", "Conn. components")
                         st.markdown(
                             "Dua titik panas dihubungkan jika **jarak haversine** "
                             "dan **selisih waktu absolut** keduanya memenuhi ambang. "
@@ -1599,6 +1581,7 @@ def main():
                             for event_number, (_, event_row) in enumerate(
                                 selected_rows.iterrows(), start=1
                             ):
+
                                 def update_stage(stage: str, current=event_number):
                                     stage_index = PROGRESS_STAGES.index(stage)
                                     completed_steps = (
@@ -1608,7 +1591,10 @@ def main():
                                         + 1
                                     )
                                     progress.progress(
-                                        min(100, int(completed_steps * 100 / total_steps))
+                                        min(
+                                            100,
+                                            int(completed_steps * 100 / total_steps),
+                                        )
                                     )
                                     stage_status.info(
                                         f"Kejadian {current}/{len(selected_rows)} — {stage}"
@@ -1632,12 +1618,8 @@ def main():
                                     ValueError,
                                     ImportError,
                                 ) as exc:
-                                    run_error = (
-                                        f"Inferensi {event_row['event_id']} gagal: {exc}"
-                                    )
-                                    st.error(
-                                        run_error
-                                    )
+                                    run_error = f"Inferensi {event_row['event_id']} gagal: {exc}"
+                                    st.error(run_error)
                                     break
                                 risk_title, _, _ = classify_operational_risk(
                                     prediction["pred_duration_days"],
@@ -1717,7 +1699,12 @@ def main():
                             )
                             st.pyplot(diagnostic_fig, use_container_width=True)
                             plt.close(diagnostic_fig)
-                        except (FileNotFoundError, KeyError, OSError, ValueError) as exc:
+                        except (
+                            FileNotFoundError,
+                            KeyError,
+                            OSError,
+                            ValueError,
+                        ) as exc:
                             st.error(f"Visualisasi tahapan tidak tersedia: {exc}")
 
                         output_cols = st.columns(5)
